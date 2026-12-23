@@ -7,11 +7,10 @@ import streamlit as st
 from openai import OpenAI
 from pypdf import PdfReader
 
-st.set_page_config(page_title="AI法考助手与团队工作台", page_icon="⚖️", layout="wide")
+st.set_page_config(page_title="AI法考助手", page_icon="⚖️", layout="wide")
 
 # ================== 配置 ==================
-# 团队注册邀请码，正式交付前改成只有成员知道的
-TEAM_INVITE_CODE = "fakao0709"
+TEAM_INVITE_CODE = "fakao2026"
 
 try:
     api_key = st.secrets["DEEPSEEK_API_KEY"]
@@ -88,10 +87,10 @@ def search_kb(query, kb, top_k=4):
     scored.sort(key=lambda x: x[0], reverse=True)
     return [item for _, item in scored[:top_k]]
 
-# ================== Neon PostgreSQL 数据库 ==================
+# ================== Neon PostgreSQL ==================
 def get_conn():
     if not DATABASE_URL:
-        st.error("没有配置 DATABASE_URL，请在 Streamlit Cloud 的 Secrets 或本地 secrets.toml 添加 Neon 连接串。")
+        st.error("没有配置 DATABASE_URL，请在 Streamlit Cloud Secrets 或本地 secrets.toml 添加 Neon 连接串。")
         st.stop()
     return psycopg2.connect(DATABASE_URL)
 
@@ -124,14 +123,10 @@ def init_team_db():
     c.execute("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS feeling TEXT")
     c.execute("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS flowers INTEGER DEFAULT 0")
 
-    default_users = [
-        ("admin", "admin123", "admin"),
-    ]
-    for u in default_users:
-        c.execute(
-            "INSERT INTO users (username, password, role) VALUES (%s, %s, %s) ON CONFLICT (username) DO NOTHING",
-            u
-        )
+    c.execute(
+        "INSERT INTO users (username, password, role) VALUES (%s, %s, %s) ON CONFLICT (username) DO NOTHING",
+        ("admin", "admin123", "admin")
+    )
 
     conn.commit()
     conn.close()
@@ -146,11 +141,11 @@ def calc_flowers(study_minutes):
 
 init_team_db()
 
-# ================== 登录状态初始化 ==================
+# ================== 登录状态 ==================
 if "work_user" not in st.session_state:
     st.session_state.work_user = None
 
-# ================== 侧边栏：仅登录后显示功能导航 ==================
+# ================== 侧边栏 ==================
 with st.sidebar:
     st.title("法考学习系统")
 
@@ -196,23 +191,29 @@ with st.sidebar:
             st.rerun()
 
         st.divider()
-        page = st.sidebar.radio(
+        # 默认先显示团队工作台，避免成员找不到打卡
+        page = st.radio(
             "功能导航",
-            ["⚖️ AI法考助手", "🗂️ 团队工作台"],
+            ["🗂️ 团队工作台", "⚖️ AI法考助手"],
             key=f"nav_{uinfo['username']}"
         )
     else:
         st.info("请先登录使用")
         page = None
 
-# ================== 全局登录门禁：未登录只能登录/注册 ==================
+# ================== 未登录：只显示登录 / 注册 ==================
 if st.session_state.work_user is None:
     st.title("⚖️ AI法考助手 & 🗂️ 团队工作台")
     st.caption("内部系统，请使用团队账号登录")
 
-    login_tab, reg_tab = st.tabs(["🔐 登录", "📝 新成员注册"])
+    auth_mode = st.radio(
+        "请选择操作",
+        ["🔐 登录", "📝 新成员注册"],
+        horizontal=True,
+        key="auth_mode"
+    )
 
-    with login_tab:
+    if auth_mode == "🔐 登录":
         st.subheader("请登录")
         username = st.text_input("账号", key="login_username")
         password = st.text_input("密码", type="password", key="login_password")
@@ -233,37 +234,152 @@ if st.session_state.work_user is None:
             else:
                 st.error("账号或密码错误")
 
-    with reg_tab:
+    else:
         st.subheader("新成员注册")
         st.caption(f"注册需要团队邀请码（当前默认：{TEAM_INVITE_CODE}）")
 
-        with st.form("register_form", clear_on_submit=True):
-            reg_username = st.text_input("设置账号（英文/数字，不要空格）")
-            reg_password = st.text_input("设置密码", type="password")
-            reg_password2 = st.text_input("确认密码", type="password")
-            reg_code = st.text_input("团队邀请码")
-            reg_submit = st.form_submit_button("注册账号")
+        reg_username = st.text_input("设置账号（英文/数字，不要空格）", key="reg_username")
+        reg_password = st.text_input("设置密码", type="password", key="reg_password")
+        reg_password2 = st.text_input("确认密码", type="password", key="reg_password2")
+        reg_code = st.text_input("团队邀请码", key="reg_code")
 
-            if reg_submit:
-                u = reg_username.strip()
-                p = reg_password.strip()
-                p2 = reg_password2.strip()
-                code = reg_code.strip()
+        if st.button("注册账号", key="reg_btn"):
+            u = reg_username.strip()
+            p = reg_password.strip()
+            p2 = reg_password2.strip()
+            code = reg_code.strip()
 
+            if not u or not p:
+                st.warning("账号和密码不能为空")
+            elif p != p2:
+                st.warning("两次密码不一致")
+            elif code != TEAM_INVITE_CODE:
+                st.error("团队邀请码不正确")
+            else:
+                conn = get_conn()
+                c = conn.cursor()
+                c.execute("SELECT 1 FROM users WHERE username=%s", (u,))
+                exists = c.fetchone()
+                if exists:
+                    conn.close()
+                    st.error("这个账号已被注册，请换一个")
+                else:
+                    c.execute(
+                        "INSERT INTO users (username, password, role) VALUES (%s, %s, 'member')",
+                        (u, p)
+                    )
+                    conn.commit()
+                    conn.close()
+                    st.success("注册成功，请切到『登录』标签页登录")
+
+    st.stop()
+
+# ================== 已登录 ==================
+work_user = st.session_state.work_user
+username = work_user["username"]
+role = work_user["role"]
+
+# ================== 页面1：团队工作台 ==================
+if page == "🗂️ 团队工作台":
+    st.title("🗂️ 团队工作台")
+
+    conn = get_conn()
+    c = conn.cursor()
+
+    if role == "admin":
+        admin_menu = st.radio(
+            "管理菜单",
+            ["📋 任务管理", "👥 成员管理"],
+            horizontal=True,
+            key="admin_menu"
+        )
+
+        if admin_menu == "📋 任务管理":
+            st.subheader("📤 布置任务")
+
+            c.execute("SELECT username FROM users WHERE role='member' ORDER BY username")
+            members = [r[0] for r in c.fetchall()]
+
+            if not members:
+                st.warning("当前还没有普通成员，请让成员自己注册，或在『成员管理』添加。")
+            else:
+                assigned_to = st.selectbox("分配给成员", members)
+                title = st.text_input("任务标题")
+                content = st.text_area("任务要求/说明")
+
+                if st.button("📤 发布任务", type="primary"):
+                    if not title.strip():
+                        st.warning("任务标题不能为空")
+                    else:
+                        c.execute(
+                            "INSERT INTO tasks (title, content, assigned_to, status, created_at) VALUES (%s, %s, %s, %s, %s)",
+                            (title, content, assigned_to, "待打卡", datetime.now().strftime("%Y-%m-%d %H:%M"))
+                        )
+                        conn.commit()
+                        conn.close()
+                        st.success("任务已发布")
+                        st.rerun()
+
+            st.divider()
+            st.subheader("🌸 成员小红花统计")
+
+            c.execute("""
+                SELECT assigned_to, COALESCE(SUM(flowers), 0) AS total_flowers, COUNT(*) AS done_count
+                FROM tasks
+                WHERE status = '已打卡'
+                GROUP BY assigned_to
+                ORDER BY total_flowers DESC
+            """)
+            flower_rows = c.fetchall()
+
+            if not flower_rows:
+                st.info("还没有打卡记录")
+            else:
+                for u, total_flowers, done_count in flower_rows:
+                    st.write(f"🌸 **{u}**：共获得 **{total_flowers} 朵小红花**（已完成 {done_count} 次打卡）")
+
+            st.divider()
+            st.subheader("📋 所有任务与打卡情况")
+
+            c.execute("""
+                SELECT id, title, content, assigned_to, status, study_minutes, feeling, flowers, checkin_time, created_at
+                FROM tasks ORDER BY id DESC
+            """)
+            rows = c.fetchall()
+
+            if not rows:
+                st.info("还没有发布任务")
+            else:
+                for row in rows:
+                    tid, title, content, assigned_to, status, study_minutes, feeling, flowers, checkin_time, created_at = row
+                    st.markdown(f"### #{tid} {title}")
+                    st.write(f"**分配给：** {assigned_to} ｜ **状态：** {status}")
+                    st.write(f"**任务要求：** {content or '无'}")
+                    st.caption(f"发布时间：{created_at}")
+
+                    if status == "已打卡":
+                        st.success(f"**学习时长：** {study_minutes} 分钟 ｜ **小红花：** 🌸 {flowers} 朵")
+                        st.write(f"**学习感悟：** {feeling or '无'}")
+                        st.caption(f"最后打卡时间：{checkin_time}")
+                    else:
+                        st.warning("成员尚未打卡")
+                    st.divider()
+
+        else:
+            st.subheader("➕ 手动添加成员（可不用，成员也能自己注册）")
+            new_username = st.text_input("成员账号（英文/数字，不要带空格）")
+            new_password = st.text_input("初始密码", type="password")
+
+            if st.button("➕ 添加成员"):
+                u = new_username.strip()
+                p = new_password.strip()
                 if not u or not p:
                     st.warning("账号和密码不能为空")
-                elif p != p2:
-                    st.warning("两次密码不一致")
-                elif code != TEAM_INVITE_CODE:
-                    st.error("团队邀请码不正确")
                 else:
-                    conn = get_conn()
-                    c = conn.cursor()
                     c.execute("SELECT 1 FROM users WHERE username=%s", (u,))
                     exists = c.fetchone()
                     if exists:
-                        conn.close()
-                        st.error("这个账号已被注册，请换一个")
+                        st.error("这个账号已经存在")
                     else:
                         c.execute(
                             "INSERT INTO users (username, password, role) VALUES (%s, %s, 'member')",
@@ -271,24 +387,180 @@ if st.session_state.work_user is None:
                         )
                         conn.commit()
                         conn.close()
-                        st.success("注册成功，请到『登录』标签页登录")
+                        st.success(f"已添加成员：{u}")
+                        st.rerun()
 
-    st.stop()
+            st.divider()
+            st.subheader("🔑 重置成员密码")
 
-# ================== 已登录后的页面 ==================
-work_user = st.session_state.work_user
-username = work_user["username"]
-role = work_user["role"]
+            c.execute("SELECT username, role FROM users ORDER BY role, username")
+            all_users = c.fetchall()
 
-# ================== 页面1：AI法考助手 ==================
-if page == "⚖️ AI法考助手":
+            if all_users:
+                user_options = [f"{u[0]}（{'管理员' if u[1]=='admin' else '成员'}）" for u in all_users]
+                selected_label = st.selectbox("选择要改密码的账号", user_options)
+                selected_username = all_users[user_options.index(selected_label)][0]
+
+                reset_pwd = st.text_input("新密码", type="password", key="reset_pwd")
+                if st.button("确认修改密码"):
+                    if not reset_pwd.strip():
+                        st.warning("新密码不能为空")
+                    else:
+                        c.execute(
+                            "UPDATE users SET password=%s WHERE username=%s",
+                            (reset_pwd.strip(), selected_username)
+                        )
+                        conn.commit()
+                        conn.close()
+                        st.success(f"已修改 {selected_username} 的密码")
+                        st.rerun()
+
+            st.divider()
+            st.subheader("🗑️ 删除成员")
+
+            c.execute("SELECT username FROM users WHERE role='member' ORDER BY username")
+            del_members = [r[0] for r in c.fetchall()]
+
+            if not del_members:
+                st.info("没有可删除的普通成员")
+            else:
+                target_del = st.selectbox("选择要删除的成员", del_members)
+                confirm_del = st.checkbox("我确认删除该成员账号（管理员不可删除）")
+                if st.button("删除成员"):
+                    if not confirm_del:
+                        st.warning("请先勾选确认删除")
+                    else:
+                        c.execute("DELETE FROM users WHERE username=%s AND role='member'", (target_del,))
+                        conn.commit()
+                        conn.close()
+                        st.success(f"已删除成员：{target_del}")
+                        st.rerun()
+
+            st.divider()
+            st.subheader("👥 当前成员列表")
+
+            c.execute("""
+                SELECT u.username, u.role,
+                       COALESCE(SUM(CASE WHEN t.status='已打卡' THEN t.flowers ELSE 0 END), 0) AS total_flowers,
+                       COUNT(CASE WHEN t.status='已打卡' THEN 1 END) AS done_count
+                FROM users u
+                LEFT JOIN tasks t ON t.assigned_to = u.username
+                GROUP BY u.username, u.role
+                ORDER BY u.role DESC, u.username
+            """)
+            list_rows = c.fetchall()
+
+            for u, r, total_flowers, done_count in list_rows:
+                role_name = "管理员" if r == "admin" else "成员"
+                st.write(f"- **{u}**（{role_name}）｜已完成 {done_count} 次打卡｜🌸 {total_flowers} 朵")
+
+    else:
+        # ---------- 成员页面 ----------
+        st.subheader(f"{username} 的学习任务")
+
+        c.execute(
+            "SELECT COALESCE(SUM(flowers), 0) FROM tasks WHERE assigned_to=%s AND status='已打卡'",
+            (username,)
+        )
+        total_flowers = c.fetchone()[0]
+        st.success(f"🌺 我的小红花总数：**{total_flowers} 朵**")
+        st.caption("打卡规则：完成打卡得 1 朵；≥30分钟再+1；≥60分钟再+2，单次最高 3 朵 🌸")
+
+        c.execute("""
+            SELECT id, title, content, status, study_minutes, feeling, flowers, checkin_time, created_at
+            FROM tasks WHERE assigned_to=%s ORDER BY id DESC
+        """, (username,))
+        rows = c.fetchall()
+
+        if not rows:
+            st.info("暂时没有分配给你的任务")
+        else:
+            for row in rows:
+                tid, title, content, status, study_minutes, feeling, flowers, checkin_time, created_at = row
+                st.markdown(f"### #{tid} {title}（{status}）")
+                st.write(f"**任务要求：** {content or '无'}")
+                st.caption(f"发布时间：{created_at}")
+
+                if status == "已打卡":
+                    st.success(f"已打卡 ｜ 学习时长：{study_minutes} 分钟 ｜ 🌸 {flowers} 朵小红花")
+                    st.write(f"**学习感悟：** {feeling or '无'}")
+                    st.caption(f"最后打卡时间：{checkin_time}")
+
+                    new_minutes = st.number_input(
+                        "修改学习时长（分钟）",
+                        min_value=1,
+                        max_value=600,
+                        value=int(study_minutes or 30),
+                        step=5,
+                        key=f"edit_minutes_{tid}"
+                    )
+                    new_feeling = st.text_area(
+                        "修改学习感悟",
+                        value=feeling or "",
+                        key=f"edit_feeling_{tid}"
+                    )
+                    if st.button("重新提交打卡", key=f"resubmit_btn_{tid}"):
+                        if not new_feeling.strip():
+                            st.warning("学习感悟不能为空")
+                        else:
+                            new_flowers = calc_flowers(new_minutes)
+                            c.execute("""
+                                UPDATE tasks
+                                SET study_minutes=%s, feeling=%s, checkin_text=%s,
+                                    flowers=%s, checkin_time=%s, status='已打卡'
+                                WHERE id=%s
+                            """, (
+                                new_minutes, new_feeling.strip(), new_feeling.strip(),
+                                new_flowers, datetime.now().strftime("%Y-%m-%d %H:%M"), tid
+                            ))
+                            conn.commit()
+                            conn.close()
+                            st.success(f"重新提交成功，获得 {new_flowers} 朵小红花")
+                            st.rerun()
+                else:
+                    study_minutes_input = st.number_input(
+                        "本次学习时长（分钟）",
+                        min_value=1,
+                        max_value=600,
+                        value=30,
+                        step=5,
+                        key=f"minutes_{tid}"
+                    )
+                    feeling_input = st.text_area(
+                        "学习感悟 / 打卡内容",
+                        key=f"feeling_{tid}"
+                    )
+                    if st.button("✅ 一键打卡", type="primary", key=f"btn_{tid}"):
+                        if not feeling_input.strip():
+                            st.warning("请填写学习感悟")
+                        else:
+                            new_flowers = calc_flowers(study_minutes_input)
+                            c.execute("""
+                                UPDATE tasks
+                                SET status='已打卡', study_minutes=%s, feeling=%s,
+                                    checkin_text=%s, flowers=%s, checkin_time=%s
+                                WHERE id=%s
+                            """, (
+                                study_minutes_input, feeling_input.strip(), feeling_input.strip(),
+                                new_flowers, datetime.now().strftime("%Y-%m-%d %H:%M"), tid
+                            ))
+                            conn.commit()
+                            conn.close()
+                            st.success(f"打卡成功，获得 {new_flowers} 朵小红花 🌸")
+                            st.rerun()
+
+                st.divider()
+
+    conn.close()
+
+# ================== 页面2：AI法考助手 ==================
+else:
     st.title("我的法考 AI 辅导助手")
 
     if client is None:
         st.error("未配置 DEEPSEEK_API_KEY，请在 Secrets 里添加后再使用 AI 功能。")
         st.stop()
 
-    # 按用户隔离 AI 聊天和知识库
     HISTORY_FILE = f"chat_history_{username}.json"
     KB_FILE = f"kb_{username}.json"
     messages_key = f"messages_{username}"
@@ -413,28 +685,3 @@ if page == "⚖️ AI法考助手":
 
         st.session_state[messages_key].append({"role": "assistant", "content": answer})
         save_json(HISTORY_FILE, st.session_state[messages_key])
-
-# ================== 页面2：团队工作台 ==================
-else:
-    st.title("🗂️ 团队工作台")
-
-    conn = get_conn()
-    c = conn.cursor()
-
-    if role == "admin":
-        tab1, tab2 = st.tabs(["📋 任务管理", "👥 成员管理"])
-
-        # ---------- 管理员：任务管理 ----------
-        with tab1:
-            st.subheader("布置任务")
-
-            c.execute("SELECT username FROM users WHERE role='member' ORDER BY username")
-            members = [r[0] for r in c.fetchall()]
-
-            if not members:
-                st.warning("当前还没有普通成员，成员可自己注册，或管理员在『成员管理』添加。")
-            else:
-                with st.form("add_task_form"):
-                    assigned_to = st.selectbox("分配给成员", members)
-                    title = st.text_input("任务标题")
-                    content = st.text_area("任务要求/说明")
