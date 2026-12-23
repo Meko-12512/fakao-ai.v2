@@ -1,3 +1,4 @@
 streamlit
 openai
 pypdf
+psycopg2-binary
